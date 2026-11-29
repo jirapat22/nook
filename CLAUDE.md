@@ -47,3 +47,7 @@ aigw skips the Mac's model since Nook has its own `lib/ollama.js` fallback, 90 s
 reasoning headroom). Any aigw problem (off, down, 502, odd answer, multi-turn chat) returns undefined and the
 Groq -> Gemini code runs exactly as before, so 429/truncation handling is unchanged. All of Nook's AI is
 server-side. Tests: `test/aigw.test.js`.
+
+The HTTP call itself is `lib/aigwClient.js` (29/11/2026), GENERATED from the one shared client in
+`mac-server/clients/aigwClient.ts`. Don't edit it here: change the source and run
+`bash scripts/sync-aigw-clients.sh` in mac-server (`--check` shows drift).
