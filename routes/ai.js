@@ -8,8 +8,9 @@ const db = require('../db/db');
 const { reportHandled } = require('../lib/reports');
 const {
   PRIMARY_MODEL, FALLBACK_MODEL, FATAL_STATUSES, sleep,
-  getGroqKey, groqChat, groqChatRetrying, sendIfRateLimited,
+  getGroqKey, hasOwnGroqKey, groqChat, groqChatRetrying, sendIfRateLimited,
 } = require('../lib/groq');
+const { aigwConfigured, aigwTranscribe } = require('../lib/aigwClient');
 const { localAiEnabled, ollamaChat } = require('../lib/ollama');
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024 } });
@@ -72,6 +73,9 @@ async function analyzeResilient(apiKey, messagesFull, messagesLean) {
       // error — and delays telling the user their key is wrong. Bail out, the
       // same way groqChatRetrying does.
       if (FATAL_STATUSES.has(err.status)) break;
+      // aigw unreachable and no Groq key of Nook's own (29/11/2026): every step would ask the same
+      // missing gateway again, so hand over to the local AI now instead of after four tries.
+      if (err.noOwnKey && !err.status) break;
     }
   }
   // Report what EVERY step did, not just the last one. Throwing only lastErr
@@ -270,36 +274,66 @@ router.post('/transcribe', upload.single('audio'), async (req, res) => {
       return f;
     };
 
-    let groqRes;
-    let errorBody = '';
-    for (let attempt = 0; attempt < 2; attempt++) {
-      if (attempt) await sleep(1500);
-      const form = buildForm();
-      groqRes = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${apiKey}`,
-          ...form.getHeaders(),
-        },
-        body: form,
+    // 1. The shared gateway aigw first (29/11/2026): it holds the Groq key, so Nook doesn't need one. Same
+    //    Whisper model, language, name hint and temperature as the direct call below.
+    // `failed` = { status, errorBody, retryAfter } once we know this recording can't be transcribed.
+    let failed = null;
+    if (aigwConfigured()) {
+      const out = await aigwTranscribe({
+        app: 'nook', audio: req.file.buffer, filename: `audio.${fileExt}`, contentType: mime || 'audio/webm',
+        language: lang, prompt: namePrompt || undefined, temperature: 0,
       });
-      if (groqRes.ok) break;
-      errorBody = await groqRes.text();
-      // Only a 5xx is worth re-uploading the audio for. A rejected key, an
-      // oversized file or a rate limit fail identically on a second attempt.
-      if (groqRes.status < 500) break;
-      if (attempt === 0) console.warn(`[transcribe] Groq ${groqRes.status} — retrying once`);
+      if (out.ok) return res.json({ transcript: out.data.text || '' });
+      const direct = hasOwnGroqKey(apiKey);
+      console.warn(`[transcribe] ${out.reason}${direct ? ', trying Groq directly' : ''}`);
+      // Busy, too long or rejected audio would fail the same way at Groq directly, so explain it now. With no
+      // key of Nook's own there is nothing else to try either.
+      if (!direct || [400, 413, 429].includes(out.status)) {
+        const ra = Number(out.detail?.retry_after);
+        failed = { status: out.status || 502, errorBody: `aigw: ${JSON.stringify(out.detail ?? out.reason)}`,
+                   retryAfter: Number.isFinite(ra) ? ra : NaN, fromAigw: true };
+      }
     }
 
-    if (!groqRes.ok) {
-      const status = groqRes.status;
+    // 2. Groq directly with Nook's own key (the original path; only when aigw is off or couldn't be reached).
+    if (!failed) {
+      let groqRes;
+      let errorBody = '';
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (attempt) await sleep(1500);
+        const form = buildForm();
+        groqRes = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${apiKey}`,
+            ...form.getHeaders(),
+          },
+          body: form,
+        });
+        if (groqRes.ok) break;
+        errorBody = await groqRes.text();
+        // Only a 5xx is worth re-uploading the audio for. A rejected key, an
+        // oversized file or a rate limit fail identically on a second attempt.
+        if (groqRes.status < 500) break;
+        if (attempt === 0) console.warn(`[transcribe] Groq ${groqRes.status} — retrying once`);
+      }
+      if (groqRes.ok) {
+        const data = await groqRes.json();
+        return res.json({ transcript: data.text || '' });
+      }
+      failed = { status: groqRes.status, errorBody, retryAfter: parseFloat(groqRes.headers.get('retry-after')) };
+    }
+
+    // 3. Explain the failure (same answers as before aigw existed).
+    {
+      const { status, errorBody } = failed;
       console.error(`Groq transcription error ${status}:`, errorBody);
 
       // A rate limit here is load, not a fault. 502 would be funnelled into
       // the bug inbox as a crash (the reporter files anything >= 500); the
       // recording is kept locally either way, so retrying actually works.
       if (status === 429) {
-        const ra = parseFloat(groqRes.headers.get('retry-after'));
+        const ra = failed.retryAfter;
         return res.status(429).json({
           error: "Nook's AI is busy right now — your recording is saved, try again in a moment.",
           code: 'AI_RATE_LIMIT',
@@ -310,7 +344,8 @@ router.post('/transcribe', upload.single('audio'), async (req, res) => {
       // user can fix, and neither is a crash. Answer 4xx so they stay out of
       // the >= 500 report funnel, and say what to actually do about it
       // instead of the catch-all "Transcription failed".
-      if (status === 401 || status === 403) {
+      // (Only for Nook's OWN key: aigw refusing Nook's AIGW_KEY is a server fault, reported below.)
+      if ((status === 401 || status === 403) && !failed.fromAigw) {
         return res.status(400).json({
           error: 'Groq rejected the API key. Check it in Settings.',
           code: 'AI_KEY_REJECTED',
@@ -340,9 +375,6 @@ router.post('/transcribe', upload.single('audio'), async (req, res) => {
         code: 'TRANSCRIPTION_FAILED',
       });
     }
-
-    const data = await groqRes.json();
-    res.json({ transcript: data.text || '' });
   } catch (err) {
     console.error('POST /api/ai/transcribe error:', err);
     // Capture the REAL error (Groq status/message) here — the generic
