@@ -18,6 +18,7 @@ const insightsRouter = require('./routes/insights');
 const peopleRouter = require('./routes/people');
 const tagsRouter = require('./routes/tags');
 const memoriesRouter = require('./routes/memories');
+const ioRouter = require('./routes/io');
 const {
   syncAllPeople, markPersonDeleted, resolveBugReport,
   flushUnsyncedPeople, reconcileOrbitNodes,
@@ -122,7 +123,9 @@ if (!EXPECTED_TOKEN) {
 // has no way to know a Nook user's x-app-token.
 // orbit/memories-export is the same: the vault's daily GitHub Action pulls
 // memories with that key.
-const AUTH_EXEMPT = new Set(['/api/login', '/api/orbit-summary', '/api/orbit/webhook', '/api/orbit/memories-export']);
+// io/journal is I.O. (Pat's assistant) saving a voice day-talk as an entry: it
+// checks its own IO_API_KEY inside routes/io.js.
+const AUTH_EXEMPT = new Set(['/api/login', '/api/orbit-summary', '/api/orbit/webhook', '/api/orbit/memories-export', '/api/io/journal']);
 
 // Login guess limit (audit 10/11/2026). Nook is public through the tunnel and the
 // password is the only lock on the journal, so cap wrong guesses: 10 per IP and
@@ -469,6 +472,7 @@ app.use('/api/insights', insightsRouter);
 app.use('/api/people', peopleRouter);
 app.use('/api/tags', tagsRouter);
 app.use('/api/memories', memoriesRouter);
+app.use('/api/io', ioRouter);   // I.O.'s own key, create-only (routes/io.js)
 
 // ─── Orbit integration ──────────────────────────────────────────────
 // PART 2 — Public live-data summary for the Orbit hub.
