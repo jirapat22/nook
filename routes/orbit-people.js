@@ -28,7 +28,7 @@ const day = (d) => (d instanceof Date ? d.toISOString() : String(d || '')).slice
 
 // Pure: rows from the three queries -> one card per person. Exported for tests.
 //   people:   [{id, name, relationship_type}]
-//   mentions: [{person_id, date, context}]  newest first per person (only the newest is used)
+//   mentions: [{person_id, date, context, total}]  newest per person; total = all their journal mentions
 //   memories: [{date, title, content, event_date, people}]  people = [{id, name}]
 function buildCards(people, mentions, memories) {
   const latest = new Map();
@@ -51,7 +51,8 @@ function buildCards(people, mentions, memories) {
       if (!birthday && mem.event_date && /birthday|b'?day/i.test(text)) birthday = day(mem.event_date).slice(5); // "MM-DD"
     }
     if (snippet && snippet.length > SNIPPET) snippet = snippet.slice(0, SNIPPET - 1).trimEnd() + '…';
-    return { id: p.id, name: p.name, relationship: p.relationship_type || null, last_mentioned: last, snippet, birthday };
+    return { id: p.id, name: p.name, relationship: p.relationship_type || null, last_mentioned: last, snippet, birthday,
+      mentions: m ? Number(m.total) || 1 : 0 };
   });
 }
 
@@ -61,7 +62,9 @@ router.get('/people-cards', async (req, res) => {
     const [people, mentions, memories] = await Promise.all([
       db.query('SELECT id, name, relationship_type FROM people ORDER BY name'),
       // Newest mention per person (DISTINCT ON keeps the first row of each person in this order).
-      db.query(`SELECT DISTINCT ON (pm.person_id) pm.person_id, e.date, pm.context
+      // (+ how many times they've come up in total, so Orbit can tell a close friend from a one-off)
+      db.query(`SELECT DISTINCT ON (pm.person_id) pm.person_id, e.date, pm.context,
+                       COUNT(*) OVER (PARTITION BY pm.person_id) AS total
                 FROM person_mentions pm JOIN entries e ON e.id = pm.entry_id
                 ORDER BY pm.person_id, e.date DESC, pm.mentioned_at DESC`),
       db.query(`SELECT date, title, content, event_date, people FROM memories
