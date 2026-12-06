@@ -25,6 +25,7 @@ const {
   flushUnsyncedPeople, reconcileOrbitNodes,
 } = require('./lib/orbit');
 const { sameKey } = require('./lib/keys');
+const { UUID_RE } = require('./lib/ids');
 const { saveReport, reportHandled, flushUnsent } = require('./lib/reports');
 const { computeStreak, toDateStr, serverToday, ACTIVE_DATES_SQL } = require('./lib/streak');
 
@@ -475,8 +476,8 @@ app.use('/api/insights', insightsRouter);
 app.use('/api/people', peopleRouter);
 app.use('/api/tags', tagsRouter);
 app.use('/api/memories', memoriesRouter);
-app.use('/api/io', ioRouter);
-app.use('/api/orbit', orbitPeopleRouter);   // people-cards: Orbit's key, read-only (routes/orbit-people.js)   // I.O.'s own key, create-only (routes/io.js)
+app.use('/api/io', ioRouter);               // I.O.'s own key, create-only (routes/io.js)
+app.use('/api/orbit', orbitPeopleRouter);   // people-cards: Orbit's key, read-only (routes/orbit-people.js)
 
 // ─── Orbit integration ──────────────────────────────────────────────
 // PART 2 — Public live-data summary for the Orbit hub.
@@ -557,9 +558,6 @@ app.post('/api/sync-orbit', async (req, res) => {
   }
 });
 
-// Mark an array of Orbit external IDs as DONE (archived). Used to clean up
-// stale nodes that were deleted from the DB before Orbit was notified.
-// Body: { ids: ["uuid1", "uuid2", ...], name: "Latte" }
 // Diff Orbit's node list against Nook's people. Read-only — it reports what
 // disagrees, it never archives anything, because the match is by name (Orbit's
 // list returns its own node ids, not the externalId Nook sent) and a name
@@ -588,7 +586,9 @@ app.get('/api/orbit/reconcile', async (req, res) => {
 // of archiving the intended one, and still answering ok:true. An id that isn't
 // a person UUID cannot match any node Nook ever created, so it can only ever
 // do damage; reject it rather than forward it.
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Mark an array of Orbit external IDs as DONE (archived). Used to clean up
+// stale nodes that were deleted from the DB before Orbit was notified.
+// Body: { ids: ["uuid1", "uuid2", ...], name: "Latte" }
 app.post('/api/orbit/mark-deleted', async (req, res) => {
   const { ids, name = '(deleted)' } = req.body || {};
   if (!Array.isArray(ids) || !ids.length) {
