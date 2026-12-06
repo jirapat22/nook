@@ -9,19 +9,17 @@
 // Auth: X-API-Key = ORBIT_INGEST_SECRET (the key Nook and Orbit already share),
 // constant-time compare, same as /api/orbit/memories-export. Read-only.
 
-const crypto = require('crypto');
 const express = require('express');
 const db = require('../db/db');
+
+const { sameKey } = require('../lib/keys');
 
 const router = express.Router();
 const SNIPPET = 140;
 
 function keyOk(given) {
-  const secret = process.env.ORBIT_INGEST_SECRET || '';
-  if (!secret) return false;
-  const a = crypto.createHash('sha256').update(String(given || '')).digest();
-  const b = crypto.createHash('sha256').update(secret).digest();
-  return crypto.timingSafeEqual(a, b);
+  // Constant-time, and false when the secret isn't set (lib/keys.js).
+  return sameKey(given, process.env.ORBIT_INGEST_SECRET);
 }
 
 const day = (d) => (d instanceof Date ? d.toISOString() : String(d || '')).slice(0, 10) || null;

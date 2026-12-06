@@ -11,7 +11,6 @@
 // Its own key (IO_API_KEY, header x-io-key), failing closed when unset. It can
 // only CREATE journal entries: it can't read, change or delete anything.
 
-const crypto = require('crypto');
 const express = require('express');
 const db = require('../db/db');
 
@@ -20,13 +19,8 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_TEXT = 8000;            // a long ramble is fine, an accidental megabyte isn't
 const TIMES = ['morning', 'afternoon', 'evening', 'night'];
 
-function sameKey(given, required) {
-  // Hash both to a fixed length so timingSafeEqual can't throw on a length
-  // mismatch, and the compare time says nothing about how close a guess was.
-  const a = crypto.createHash('sha256').update(String(given || '')).digest();
-  const b = crypto.createHash('sha256').update(required).digest();
-  return crypto.timingSafeEqual(a, b);
-}
+// sameKey: constant-time key check, shared with the other doors (lib/keys.js).
+const { sameKey } = require('../lib/keys');
 
 function requireIoKey(req, res, next) {
   const required = (process.env.IO_API_KEY || '').trim();

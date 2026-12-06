@@ -24,6 +24,7 @@ const {
   syncAllPeople, markPersonDeleted, resolveBugReport,
   flushUnsyncedPeople, reconcileOrbitNodes,
 } = require('./lib/orbit');
+const { sameKey } = require('./lib/keys');
 const { saveReport, reportHandled, flushUnsent } = require('./lib/reports');
 const { computeStreak, toDateStr, serverToday, ACTIVE_DATES_SQL } = require('./lib/streak');
 
@@ -181,7 +182,7 @@ app.use((req, res, next) => {
   if (!EXPECTED_TOKEN) return next();                  // local dev, auth disabled
   if (AUTH_EXEMPT.has(apiPath)) return next();
   const tok = (req.headers.authorization || '').replace(/^Bearer\s+/i, '') || req.headers['x-app-token'] || '';
-  if (tok && tok === EXPECTED_TOKEN) return next();
+  if (tok && sameKey(tok, EXPECTED_TOKEN)) return next();   // constant-time (lib/keys.js)
   return res.status(401).json({ error: 'Unauthorized', code: 'UNAUTHORIZED' });
 });
 
@@ -307,10 +308,7 @@ app.post('/api/reports/:id/resolve', async (req, res) => {
 // Auth: X-API-Key = ORBIT_INGEST_SECRET, compared in constant time so the key
 // can't be guessed a character at a time from response timings.
 app.get('/api/orbit/memories-export', async (req, res) => {
-  const secret = process.env.ORBIT_INGEST_SECRET || '';
-  const given = Buffer.from(String(req.headers['x-api-key'] || ''));
-  const want = Buffer.from(secret);
-  if (!secret || given.length !== want.length || !crypto.timingSafeEqual(given, want)) {
+  if (!sameKey(req.headers['x-api-key'], process.env.ORBIT_INGEST_SECRET)) {
     return res.status(401).json({ error: 'Unauthorized', code: 'UNAUTHORIZED' });
   }
   try {
@@ -329,8 +327,8 @@ app.get('/api/orbit/memories-export', async (req, res) => {
 });
 
 app.post('/api/orbit/webhook', async (req, res) => {
-  const secret = process.env.ORBIT_INGEST_SECRET;
-  if (!secret || req.headers['x-api-key'] !== secret) {
+  // Constant-time like every other door (lib/keys.js); this one used a plain !==.
+  if (!sameKey(req.headers['x-api-key'], process.env.ORBIT_INGEST_SECRET)) {
     return res.status(401).json({ error: 'Unauthorized', code: 'UNAUTHORIZED' });
   }
   const { id, app: sourceApp } = req.body || {};
