@@ -410,6 +410,10 @@ app.put('/api/settings/:key', async (req, res) => {
 
 app.put('/api/settings', async (req, res) => {
   const updates = req.body;
+  // Must be a { key: value } object. A list used to save junk keys "0", "1"...
+  if (!updates || typeof updates !== 'object' || Array.isArray(updates)) {
+    return res.status(400).json({ error: 'Send an object of { key: value }', code: 'VALIDATION_ERROR' });
+  }
   const client = await db.getClient();
   try {
     await client.query('BEGIN');
@@ -641,7 +645,9 @@ app.use((err, req, res, next) => {
 
 // Start server — init DB first, then re-forward any unsent reports and re-push
 // any people whose Orbit node is behind their row, then listen.
-initDB().then(() => {
+// Only when run directly (`node server.js`). Tests `require('./server')` to
+// get the app with all its middleware and routes, without a port or a DB init.
+if (require.main === module) initDB().then(() => {
   flushUnsent().catch(() => {});
   // People sync is fire-and-forget at the point of the edit, so a push that
   // failed (Orbit down, mid-deploy, a blip) used to be lost silently and Nook
@@ -653,3 +659,5 @@ initDB().then(() => {
     console.log(`🌿 Nook is running at http://localhost:${PORT}`);
   });
 });
+
+module.exports = app;

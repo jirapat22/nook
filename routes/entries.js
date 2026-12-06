@@ -1,6 +1,9 @@
 const { serverToday } = require('../lib/streak');
 const express = require('express');
 const router = express.Router();
+const { checkUuidParam } = require('../lib/ids');
+// Any :id in this router must look like a UUID, else 400 (not a Postgres 500).
+router.param('id', checkUuidParam);
 const db = require('../db/db');
 
 // jsonb array columns must actually get an array — destructuring defaults
@@ -544,8 +547,9 @@ function getTimeOfDayServer() {
 // (Legacy 'true' boolean state is treated as 'done' for backward compat)
 router.get('/action-items/pending', async (req, res) => {
   try {
-    const days = parseInt(req.query.days) || 14;
-    const limit = parseInt(req.query.limit) || 5;
+    // Clamped like the listing above: ?limit=-1 or a giant days used to 500.
+    const days = intParam(req.query.days, 14, 3650) || 14;
+    const limit = intParam(req.query.limit, 5, 200) || 5;
     // Anchor the window + snooze comparison to the client's local day when given,
     // so it matches the user's calendar rather than the server's UTC date.
     const today = /^\d{4}-\d{2}-\d{2}$/.test(req.query.today || '') ? req.query.today : null;

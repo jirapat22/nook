@@ -1,5 +1,8 @@
 const express = require('express');
 const router = express.Router();
+const { checkUuidParam } = require('../lib/ids');
+// Any :id in this router must look like a UUID, else 400 (not a Postgres 500).
+router.param('id', checkUuidParam);
 const db = require('../db/db');
 const { syncPersonTracked, markPersonDeleted } = require('../lib/orbit');
 

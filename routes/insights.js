@@ -205,7 +205,11 @@ router.get('/weekly-compare', async (req, res) => {
     // week format: YYYY-WNN
     function weekBounds(weekStr) {
       if (!weekStr) return null;
-      const [year, week] = weekStr.split('-W').map(Number);
+      // Only "YYYY-Www" (e.g. 2026-W49). Anything else used to become an
+      // Invalid Date whose toISOString() threw: a 500 instead of a 400.
+      const m = /^(\d{4})-W(\d{1,2})$/.exec(String(weekStr));
+      if (!m || +m[2] < 1 || +m[2] > 53) throw Object.assign(new Error('bad week'), { badWeek: true });
+      const [year, week] = [Number(m[1]), Number(m[2])];
       // All in UTC so the container's timezone can't shift the day: building a
       // local midnight and then calling toISOString() (UTC) moved both ends one
       // day earlier when TZ=Pacific/Auckland.
@@ -248,6 +252,7 @@ router.get('/weekly-compare', async (req, res) => {
     const [stats1, stats2] = await Promise.all([weekStats(w1), weekStats(w2)]);
     res.json({ week1: stats1, week2: stats2 });
   } catch (err) {
+    if (err.badWeek) return res.status(400).json({ error: 'week1/week2 must look like 2026-W49', code: 'VALIDATION_ERROR' });
     console.error('weekly-compare error:', err);
     res.status(500).json({ error: 'Failed to load weekly comparison', code: 'DB_ERROR' });
   }
