@@ -65,6 +65,10 @@ async function request(method, path, opts = {}, { quiet = false } = {}) {
     if (!quiet) reportApiError({ method, path, status: null, error: err.message });
     throw err;
   }
+  // The server swaps in a fresh login token about once a day (see lib/authToken.js
+  // on the server). Save it so this device never hits the 90-day expiry while in use.
+  const fresh = res.headers.get('x-new-token');
+  if (fresh) { try { localStorage.setItem('nook_auth_token', fresh); } catch {} }
   if (res.status === 401) {
     showUnlock();
     throw Object.assign(new Error('Unauthorized'), { code: 'UNAUTHORIZED' });

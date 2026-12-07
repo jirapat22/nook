@@ -97,12 +97,13 @@ app.use((req, res, next) => {
 // ─── Auth: optional shared-password gate ────────────────────────────
 // Set APP_PASSWORD in the environment to lock the API. When it's unset, the
 // app stays open (so existing/local deploys don't break). The client gets a
-// deterministic token (sha256 of the password) after /api/login and sends it
-// as x-app-token on every request.
+// signed token that expires (lib/authToken.js) after /api/login and sends it
+// as x-app-token on every request. EXPECTED_TOKEN is now just "is a password
+// set?"; the token itself is checked with checkToken.
 const APP_PASSWORD = process.env.APP_PASSWORD || '';
-const EXPECTED_TOKEN = APP_PASSWORD
-  ? crypto.createHash('sha256').update(APP_PASSWORD).digest('hex')
-  : null;
+const { signingKey, makeToken, checkToken } = require('./lib/authToken');
+const TOKEN_KEY = APP_PASSWORD ? signingKey(APP_PASSWORD, process.env.TOKEN_SECRET || '') : null;
+const EXPECTED_TOKEN = TOKEN_KEY ? true : null;
 
 // Failing open is fine on localhost, but on a public host it means the whole
 // journal — entries, people, notes — is readable AND writable by anyone with
@@ -155,7 +156,7 @@ app.post('/api/login', (req, res) => {
   const pw = Buffer.from(String((req.body && req.body.password) || ''));
   const expected = Buffer.from(APP_PASSWORD);
   const ok = pw.length === expected.length && crypto.timingSafeEqual(pw, expected);
-  if (ok) return res.json({ ok: true, token: EXPECTED_TOKEN, authRequired: true });
+  if (ok) return res.json({ ok: true, token: makeToken(TOKEN_KEY), authRequired: true });
   loginFails.set(ip, [...recentFails(ip, now), now]);
   loginFails.set('*', [...recentFails('*', now), now]);
   return res.status(401).json({ ok: false, error: 'Wrong password', code: 'BAD_PASSWORD' });
@@ -183,7 +184,12 @@ app.use((req, res, next) => {
   if (!EXPECTED_TOKEN) return next();                  // local dev, auth disabled
   if (AUTH_EXEMPT.has(apiPath)) return next();
   const tok = (req.headers.authorization || '').replace(/^Bearer\s+/i, '') || req.headers['x-app-token'] || '';
-  if (tok && sameKey(tok, EXPECTED_TOKEN)) return next();   // constant-time (lib/keys.js)
+  const check = checkToken(tok, TOKEN_KEY);                 // signature + not expired
+  if (check.ok) {
+    // Older than a day: hand back a fresh one so a device in use never hits the 90-day wall.
+    if (check.refresh) res.setHeader('x-new-token', makeToken(TOKEN_KEY));
+    return next();
+  }
   return res.status(401).json({ error: 'Unauthorized', code: 'UNAUTHORIZED' });
 });
 
