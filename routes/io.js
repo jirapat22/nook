@@ -9,10 +9,13 @@
 // next time Pat opens Nook. So the entry looks exactly like one made in the app.
 //
 // Its own key (IO_API_KEY, header x-io-key), failing closed when unset. It can
-// only CREATE journal entries: it can't read, change or delete anything.
+// CREATE journal entries and (12/12/2026, Pat approved item 9b) READ the people
+// cards below. It can't change or delete anything, and there is no route here
+// that writes a person.
 
 const express = require('express');
 const db = require('../db/db');
+const { buildCards } = require('./orbit-people');
 
 const router = express.Router();
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -64,6 +67,56 @@ router.post('/journal', requireIoKey, async (req, res) => {
   }
 });
 
+// GET /api/io/people (12/12/2026, approved 9b): READ-ONLY person cards for I.O.'s
+// birthday reminders (7 days ahead + gift ideas from the Mac's local AI) and its
+// Sunday "you haven't mentioned X in a while" line. Same cards Orbit gets
+// (name, relationship, birthday "MM-DD" from a Nook memory, last_mentioned,
+// mentions), plus up to MAX_FACTS short facts from the journal ("loves
+// matcha") so the gift ideas have something real to go on. No snippets of
+// entries: I.O. only needs who and when, not what Pat wrote.
+const MAX_FACTS = 8;
+
+// Pure: facts rows [{person_id, facts_extracted}] newest first -> Map(id -> unique facts). Exported for tests.
+function factsByPerson(rows) {
+  const out = new Map();
+  for (const r of rows) {
+    const list = out.get(r.person_id) || [];
+    for (const f of (Array.isArray(r.facts_extracted) ? r.facts_extracted : [])) {
+      const t = String(f || '').trim();
+      if (!t || list.length >= MAX_FACTS || list.some((x) => x.toLowerCase() === t.toLowerCase())) continue;
+      list.push(t.slice(0, 120));
+    }
+    out.set(r.person_id, list);
+  }
+  return out;
+}
+
+router.get('/people', requireIoKey, async (req, res) => {
+  try {
+    const [people, mentions, memories, facts] = await Promise.all([
+      db.query('SELECT id, name, relationship_type FROM people ORDER BY name'),
+      db.query(`SELECT DISTINCT ON (pm.person_id) pm.person_id, e.date, pm.context,
+                       COUNT(*) OVER (PARTITION BY pm.person_id) AS total
+                FROM person_mentions pm JOIN entries e ON e.id = pm.entry_id
+                ORDER BY pm.person_id, e.date DESC, pm.mentioned_at DESC`),
+      db.query(`SELECT date, title, content, event_date, people FROM memories
+                WHERE jsonb_array_length(COALESCE(people, '[]'::jsonb)) > 0
+                ORDER BY date DESC, created_at DESC`),
+      db.query(`SELECT pm.person_id, pm.facts_extracted FROM person_mentions pm JOIN entries e ON e.id = pm.entry_id
+                WHERE jsonb_array_length(COALESCE(pm.facts_extracted, '[]'::jsonb)) > 0
+                ORDER BY e.date DESC, pm.mentioned_at DESC`),
+    ]);
+    const likes = factsByPerson(facts.rows);
+    const cards = buildCards(people.rows, mentions.rows, memories.rows).map(({ snippet, ...c }) => // eslint-disable-line no-unused-vars
+      ({ ...c, facts: likes.get(c.id) || [] }));
+    res.json({ people: cards });
+  } catch (err) {
+    console.error('GET /api/io/people error:', err);
+    res.status(500).json({ error: 'Failed to load people' });
+  }
+});
+
 module.exports = router;
+module.exports.factsByPerson = factsByPerson;
 module.exports.parseJournal = parseJournal;
 module.exports.requireIoKey = requireIoKey;

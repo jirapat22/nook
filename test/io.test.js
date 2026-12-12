@@ -31,3 +31,25 @@ test('requireIoKey fails closed and checks the key', () => {
   assert.deepStrictEqual(run({ 'x-io-key': 'wrong' }, 'secret'), { status: 401, passed: false });
   assert.deepStrictEqual(run({ 'x-io-key': 'secret' }, 'secret'), { status: 200, passed: true });
 });
+
+const { factsByPerson } = require('../routes/io');
+
+test('factsByPerson keeps newest unique facts per person, capped at 8', () => {
+  const rows = [
+    { person_id: 'a', facts_extracted: ['Loves matcha', 'plays tennis'] },
+    { person_id: 'b', facts_extracted: ['into Lego'] },
+    { person_id: 'a', facts_extracted: ['loves matcha', '', null, ...Array.from({ length: 10 }, (_, i) => `fact ${i}`)] },
+    { person_id: 'c', facts_extracted: 'not a list' },
+  ];
+  const got = factsByPerson(rows);
+  assert.deepStrictEqual(got.get('b'), ['into Lego']);
+  assert.strictEqual(got.get('a').length, 8);
+  assert.deepStrictEqual(got.get('a').slice(0, 3), ['Loves matcha', 'plays tennis', 'fact 0']);
+  assert.deepStrictEqual(got.get('c'), []);
+});
+
+test('the I.O. router has no route that writes a person', () => {
+  const router = require('../routes/io');
+  const routes = router.stack.filter((l) => l.route).map((l) => `${Object.keys(l.route.methods)[0]} ${l.route.path}`);
+  assert.deepStrictEqual(routes.sort(), ['get /people', 'post /journal']);
+});
